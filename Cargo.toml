@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ferra-core", "crates/ferra-syncd", "crates/ferrassh", "src-tauri"]
+members = ["crates/ferra-core", "crates/ferra-syncd", "crates/ferrassh"]
 default-members = ["crates/ferra-core", "crates/ferrassh"]
 
 [workspace.package]

@@ -1,5 +1,5 @@
 #define AppName "FerraSSH"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.11"
 #define AppPublisher "贵州力贤网络科技有限公司"
 #define AppExe "FerraSSH.exe"
 

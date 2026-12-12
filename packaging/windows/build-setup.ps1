@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 $pack = Join-Path $Root "packaging\windows"
 $outDir = Join-Path $Root "dist\windows"
-$setupName = "FerraSSH-0.1.0-x64-Setup.exe"
+$setupName = "FerraSSH-0.2.11-x64-Setup.exe"
 $isccCandidates = @(
   (Join-Path $Root "tools\innosetup\ISCC.exe"),
   "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
