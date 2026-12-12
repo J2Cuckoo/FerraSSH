@@ -133,7 +133,7 @@ scripts/              更新说明与图标脚本
 
 ## 版本
 
-版本号见 Cargo workspace（当前 **0.2.11**）。  
+版本号见 Cargo workspace（当前 **1.2.12**）。  
 发版说明在 `scripts/update-notes.txt`。
 
 ## 许可

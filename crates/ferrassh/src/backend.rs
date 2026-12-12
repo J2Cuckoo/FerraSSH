@@ -766,10 +766,6 @@ impl AppState {
             .map_err(|e| e.to_string())?
     }
 
-    pub fn device_seal_ok(&self) -> bool {
-        crate::device_seal::verify_install_seal()
-    }
-
     #[allow(dead_code)]
     pub async fn start_local_forward(&self, session_id: &str, bind: &str, dest_host: String, dest_port: u16) -> Result<(), String> {
         let live = self.sessions.get(session_id).map_err(map_err)?;

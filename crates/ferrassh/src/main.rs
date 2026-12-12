@@ -13,7 +13,6 @@ mod controls;
 mod driver;
 #[cfg(windows)]
 mod dwrite;
-mod device_seal;
 mod edit;
 mod form;
 mod gate;
@@ -49,13 +48,6 @@ fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--bind-device") {
-        std::process::exit(if device_seal::bind_install_seal().is_ok() { 0 } else { 1 });
-    }
-    if args.iter().any(|a| a == "--unbind-device") {
-        let _ = device_seal::unbind_install_seal();
-        std::process::exit(0);
-    }
     // An option this program does not know must never start the window.
     if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
         eprintln!("unknown option {a}");

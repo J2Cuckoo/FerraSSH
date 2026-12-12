@@ -4,7 +4,7 @@ members = ["crates/ferra-core", "crates/ferra-syncd", "crates/ferrassh"]
 default-members = ["crates/ferrassh"]
 
 [workspace.package]
-version = "0.2.11"
+version = "1.2.12"
 edition = "2021"
 authors = ["贵州力贤网络科技有限公司"]
 license = "MIT"

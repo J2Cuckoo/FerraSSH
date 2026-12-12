@@ -12,7 +12,6 @@ use crate::terminal::TermView;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Gate {
-    Seal,
     Setup,
     Lock,
     App,

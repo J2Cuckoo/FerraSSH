@@ -91,19 +91,14 @@ impl App {
         be.tx.set_ctx(cc.egui_ctx.clone());
         let days = be.settings().map(|s| s.log_retain_days.max(1)).unwrap_or(5);
         ferra_core::oplog::prune_async(days);
-        let sealed = be.device_seal_ok();
         let mut init_err = String::new();
-        let gate = if !sealed {
-            Gate::Seal
-        } else {
-            match be.vault_status() {
-                Ok((_, true)) => Gate::App,
-                Ok((false, _)) => Gate::Setup,
-                Ok((true, false)) => Gate::Lock,
-                Err(e) => {
-                    init_err = e;
-                    Gate::Lock
-                }
+        let gate = match be.vault_status() {
+            Ok((_, true)) => Gate::App,
+            Ok((false, _)) => Gate::Setup,
+            Ok((true, false)) => Gate::Lock,
+            Err(e) => {
+                init_err = e;
+                Gate::Lock
             }
         };
         let mut app = Self {
@@ -956,10 +951,6 @@ impl App {
         let pen = Pen::new(&ctx, ui.layer_id(), screen, th);
         pen.rect(screen, th.bg);
         let w = screen.width();
-        if self.m.gate == Gate::Seal {
-            crate::gate::seal_fail(self, ui, &pen, screen);
-            return;
-        }
         crate::titlebar::draw(self, ui, &pen, screen.left(), screen.top(), w);
         let body = rect(screen.left(), screen.top() + 32.0, w, screen.height() - 32.0);
         match self.m.gate {

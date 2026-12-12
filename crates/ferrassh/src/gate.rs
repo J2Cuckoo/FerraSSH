@@ -1,7 +1,6 @@
-//! The gate screens (lock / first run), the "unofficial build" screen and the page loading
-//! overlay (ports of the gate card in `App.tsx`, `SealFail.tsx` and `Loading.tsx`).
+//! The gate screens (lock / first run) and the page loading overlay.
 
-use eframe::egui::{self, Id, Rect, Sense, Ui, ViewportCommand};
+use eframe::egui::{Id, Rect, Sense, Ui};
 
 use crate::app::App;
 use crate::edit::EditOpts;
@@ -108,85 +107,6 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, area: Rect) {
     }
     y += 36.0 + 10.0;
     pen.text("连接从容，如在本地。", f16, th.muted, pos2(x0, y + 16.0));
-}
-
-/// `SealFail`: shown instead of the whole UI when the install seal does not match.
-pub fn seal_fail(_app: &mut App, ui: &Ui, pen: &Pen, screen: Rect) {
-    let th = &pen.th;
-    pen.rect(screen, th.bg);
-    let (w, h) = (screen.width(), screen.height());
-    pen.radial(screen, screen.left() + w * 0.5, screen.top() - h * 0.1, 1200.0, 600.0, alpha(th.acc, 0.16), eframe::egui::Color32::TRANSPARENT, 0.55);
-    // Drag region: everything except the card.
-    let drag = ui.interact(screen, Id::new("seal.drag"), Sense::click_and_drag());
-    if drag.drag_started_by(egui::PointerButton::Primary) {
-        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-    }
-    let cw = 440.0f32.min(w - 48.0);
-    let f15 = theme::sans(15.0);
-    let line = 15.0 * 1.7;
-    let text_all = "为保证您和他人的数据安全，请不要直接使用非官方安装包，请前往【官方网站】下载安装包。";
-    let link = "【官方网站】";
-    let link_at = text_all.find(link).map(|b| text_all[..b].chars().count()).unwrap_or(0);
-    let link_n = link.chars().count();
-    let text_w = cw - 2.0 - 56.0;
-    let p_h = pen.wrapped_h(text_all, f15, crate::text::Wrap::Width(text_w), Some(line));
-    let ch = 2.0 + 28.0 + 22.0 + p_h + 20.0 + 35.0;
-    let card = rect(screen.center().x - cw / 2.0, screen.center().y - ch / 2.0, cw, ch);
-    // Stop clicks and window drags inside the card (`onMouseDown={e => e.stopPropagation()}`).
-    ui.interact(card, Id::new("seal.card"), Sense::click_and_drag());
-    pen.shadow(card, 14.0, 18.0, 50.0, 0.0, theme::black_a(0.45));
-    pen.rbox(card, 14.0, th.bg2, Some(th.line));
-    let x0 = card.left() + 29.0;
-    let y0 = card.top() + 29.0;
-    // The inline link is a button.
-    let glyphs = text::shape(text_all, f15);
-    let laid = text::layout(&glyphs, f15, crate::text::Wrap::Width(text_w), 0.0);
-    let mut link_spans: Vec<(f32, f32, f32)> = Vec::new();
-    let mut link_rect: Option<Rect> = None;
-    for (ri, row) in laid.rows.iter().enumerate() {
-        let mut span: Option<(f32, f32)> = None;
-        for k in 0..row.xs.len() {
-            let gi = row.start + k;
-            if gi >= link_at && gi < link_at + link_n {
-                let x = x0 + row.xs[k];
-                let top = y0 + ri as f32 * line;
-                let r = link_rect.map_or(rect(x, top, glyphs[gi].adv, line), |old: Rect| old.union(rect(x, top, glyphs[gi].adv, line)));
-                link_rect = Some(r);
-                span = Some(match span {
-                    Some((a, b)) => (a.min(x), b.max(x + glyphs[gi].adv)),
-                    None => (x, x + glyphs[gi].adv),
-                });
-            }
-        }
-        if let Some((a, b)) = span {
-            let m = text::metrics(f15);
-            let uy = y0 + ri as f32 * line + (line - m.height()) / 2.0 + m.asc + 1.0;
-            link_spans.push((a, b, uy));
-        }
-    }
-    drop(laid);
-    let mut link_hovered = false;
-    if let Some(r) = link_rect {
-        let resp = ui.interact(r.expand(1.0), Id::new("seal.link"), Sense::click());
-        if resp.hovered() {
-            link_hovered = true;
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            crate::about::open_external("https://hyrubik.com/#/products/ferrassh");
-        }
-    }
-    pen.text_runs(text_all, f15, &[(0, link_at, th.fg), (link_at, link_at + link_n, th.acc), (link_at + link_n, usize::MAX, th.fg)], pos2(x0, y0), crate::text::Wrap::Width(text_w), Some(line));
-    if link_hovered {
-        for (a, b, uy) in link_spans {
-            pen.hline(a, b, uy, th.acc);
-        }
-    }
-    let b = rect(card.right() - 29.0 - 88.0, y0 + p_h + 20.0, 88.0, 35.0);
-    let resp = crate::widgets::button(ui, pen, Id::new("seal.close"), b, &Btn::new("关闭").primary());
-    if resp.clicked() {
-        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-    }
 }
 
 /// `PageLoading`: spinner and "加载中…" over the app body.
