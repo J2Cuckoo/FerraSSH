@@ -4,7 +4,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+
+# Ensure Cargo is available when launched from an IDE without profile PATH
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+  $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+  if (Test-Path (Join-Path $cargoBin "cargo.exe")) {
+    $env:PATH = "$cargoBin;$env:PATH"
+  }
+}
 
 if (-not $SkipBuild) {
   Push-Location $root
