@@ -93,6 +93,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, main: Rect) -> Rect {
                 close = Some(tid.clone());
             } else if resp.clicked() {
                 app.m.cluster_overview = false;
+                app.m.inspected_id = None;
                 if !on {
                     activate = Some(tid.clone());
                 }
@@ -105,6 +106,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, main: Rect) -> Rect {
         }
         if let Some(a) = activate {
             app.m.active = Some(a);
+            app.m.err.clear();
         }
     }
     if let Some(cid) = current.as_deref() {
@@ -141,10 +143,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, main: Rect) -> Rect {
         let err = app.m.err.clone();
         y += banner(pen, main, y, &err);
     }
-    let closed = current.as_deref().and_then(|c| app.m.tab(c)).and_then(|t| t.closed.clone());
-    let closed_h = closed.as_deref().map_or(0.0, |m| banner_h(pen, main.width(), m));
-    let bottom = main.bottom() - closed_h;
-    let stage = rect(main.left(), y, main.width(), (bottom - y).max(0.0));
+    let stage = rect(main.left(), y, main.width(), (main.bottom() - y).max(0.0));
     let cluster_view = app.m.workspace == Workspace::Cluster && app.m.cluster_overview && app.m.current_project().is_some();
     if cluster_view {
         crate::cluster::draw_overview(app, ui, pen, stage);
@@ -159,18 +158,21 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, main: Rect) -> Rect {
             Side::Term => {
                 let ai_on = app.m.ai_on;
                 let ai_w = if ai_on { app.m.ai_dock_w } else { 0.0 };
-                let term = rect(stage.left(), stage.top(), (stage.width() - ai_w).max(0.0), stage.height());
+                let term_box = rect(stage.left(), stage.top(), (stage.width() - ai_w).max(0.0), stage.height());
+                let closed = app.m.tab(&cid).and_then(|t| t.closed.clone());
+                let closed_h = closed.as_deref().map_or(0.0, |m| banner_h(pen, term_box.width(), m));
+                let term = rect(term_box.left(), term_box.top(), term_box.width(), (term_box.height() - closed_h).max(0.0));
                 crate::terminal::draw(app, ui, pen, term, &cid);
+                if let Some(msg) = closed {
+                    banner(pen, term_box, term_box.bottom() - closed_h, &msg);
+                }
                 if ai_on {
-                    crate::ai_panel::draw(app, ui, pen, rect(term.right(), stage.top(), ai_w, stage.height()), &cid);
+                    crate::ai_panel::draw(app, ui, pen, rect(term_box.right(), stage.top(), ai_w, stage.height()), &cid);
                 }
             }
             Side::Sftp => crate::sftp::draw(app, ui, pen, stage, &cid),
             Side::Monitor => crate::monitor::draw(app, ui, pen, stage, &cid),
         }
-    }
-    if let Some(msg) = closed {
-        banner(pen, main, main.bottom() - closed_h, &msg);
     }
     stage
 }

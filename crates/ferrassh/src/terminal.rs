@@ -203,6 +203,8 @@ enum Act {
     Toast(&'static str),
     /// `pasteFromWindows` of tab: the clipboard is read off the UI thread.
     ReadClipboard(String),
+    /// The user clicked inside the active terminal: return bottom-left info to the active tab.
+    FocusTab,
 }
 
 /// Everything one frame of the view works with.
@@ -493,6 +495,11 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, r: Rect, tab_id: &str) {
         match a {
             Act::Toast(t) => crate::toast::show(app, t),
             Act::ReadClipboard(tab) => start_read(app, &ctx, tab.clone()),
+            Act::FocusTab => {
+                if app.m.inspected_id.take().is_some() {
+                    ctx.request_repaint();
+                }
+            }
         }
     }
 }
@@ -870,6 +877,7 @@ fn handle_input(run: &mut Run, ui: &Ui, tv: &mut TermView, frame: &mut Option<Te
         }
         if canvas.contains(*pos) {
             run.f.owner = true;
+            run.acts.push(Act::FocusTab);
             if *button == egui::PointerButton::Primary {
                 take_term(&ctx, &mut run.f);
                 tv.auto = None;
@@ -904,6 +912,7 @@ fn handle_input(run: &mut Run, ui: &Ui, tv: &mut TermView, frame: &mut Option<Te
             run.f.owner = true;
             run.f.kb = true;
             tv.wrap_press = true;
+            run.acts.push(Act::FocusTab);
         }
     }
 

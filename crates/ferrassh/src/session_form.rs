@@ -346,7 +346,13 @@ impl App {
             cols: 120,
             rows: 32,
         };
-        let ctx = ConnectCtx::Quick { name: d.name.clone(), notes: d.notes.clone(), host: d.host.clone() };
+        let ctx = ConnectCtx::Quick {
+            name: d.name.clone(),
+            notes: d.notes.clone(),
+            host: d.host.clone(),
+            username: d.username.clone(),
+            port: d.port_num(),
+        };
         self.connect_gen += 1;
         let gen = self.connect_gen;
         self.connects.insert(gen, ctx);

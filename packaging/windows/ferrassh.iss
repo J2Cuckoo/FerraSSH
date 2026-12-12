@@ -1,5 +1,7 @@
 #define AppName "FerraSSH"
-#define AppVersion "0.2.11"
+#ifndef AppVersion
+  #define AppVersion "0.2.11"
+#endif
 #define AppPublisher "贵州力贤网络科技有限公司"
 #define AppExe "FerraSSH.exe"
 
@@ -14,6 +16,7 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir=..\..\dist\windows
 OutputBaseFilename={#AppName}-{#AppVersion}-x64-Setup
+SetupIconFile=..\..\crates\ferrassh\icons\icon.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

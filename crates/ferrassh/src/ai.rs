@@ -29,6 +29,7 @@ struct SessionAi {
     completed_uploads: u64,
     danger_reply: Option<DangerReply>,
     cluster_nodes: HashMap<String, String>,
+    loaded_skills: HashSet<String>,
 }
 
 pub struct AiHub {
@@ -107,6 +108,24 @@ impl AiHub {
         }
         if let Some(slot) = self.map().get_mut(session_id) {
             slot.history = history;
+        }
+    }
+
+    pub fn mark_skills(&self, session_id: &str, names: &[String]) {
+        if let Some(slot) = self.map().get_mut(session_id) {
+            for n in names {
+                slot.loaded_skills.insert(n.clone());
+            }
+        }
+    }
+
+    pub fn loaded_skills(&self, session_id: &str) -> HashSet<String> {
+        self.map().get(session_id).map(|s| s.loaded_skills.clone()).unwrap_or_default()
+    }
+
+    pub fn clear_loaded_skills(&self, session_id: &str) {
+        if let Some(slot) = self.map().get_mut(session_id) {
+            slot.loaded_skills.clear();
         }
     }
 
@@ -437,25 +456,45 @@ async fn run_agent(
             kb_block.push_str(&format!("### {} ({})\n{}\n\n", d.title, d.source, body));
         }
     }
+    let all_skills = crate::skills::load_all();
+    let matched_skills = crate::skills::match_skills(&all_skills, &user_text, &facts, 2);
     let mut history = hub.history(&session_id);
     if !history.is_empty() {
         let cont = classify_continuity(&client, &settings, &history, &user_text, &flag).await;
         if cont == Ok(false) {
             history.clear();
+            hub.clear_loaded_skills(&session_id);
         }
     }
     if history.is_empty() {
+        let skill_block = crate::skills::format_prompt_block(&all_skills, &matched_skills, true);
+        let names: Vec<String> = matched_skills.iter().map(|s| s.name.clone()).collect();
+        if !names.is_empty() {
+            hub.mark_skills(&session_id, &names);
+            emit(&app, &session_id, "status", "system", &format!("已匹配专家技能：{}", names.join("、")));
+        }
         history.push((
             "user".into(),
             format!(
-                "当前服务器事实：\n{}\n\n{}\n用户需求：\n{}",
+                "当前服务器事实：\n{}\n\n{}{}\n用户需求：\n{}",
                 if facts.is_empty() { "（尚未采集到主机信息）" } else { &facts },
+                skill_block,
                 kb_block,
                 user_text
             ),
         ));
     } else {
-        history.push(("user".into(), user_text.clone()));
+        let already = hub.loaded_skills(&session_id);
+        let fresh: Vec<_> = matched_skills.into_iter().filter(|s| !already.contains(&s.name)).collect();
+        if fresh.is_empty() {
+            history.push(("user".into(), user_text.clone()));
+        } else {
+            let names: Vec<String> = fresh.iter().map(|s| s.name.clone()).collect();
+            hub.mark_skills(&session_id, &names);
+            emit(&app, &session_id, "status", "system", &format!("已匹配专家技能：{}", names.join("、")));
+            let skill_block = crate::skills::format_prompt_block(&all_skills, &fresh, false);
+            history.push(("user".into(), format!("{skill_block}用户需求：\n{user_text}")));
+        }
     }
     emit(&app, &session_id, "message", "user", &user_text);
 

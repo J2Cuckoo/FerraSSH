@@ -70,12 +70,35 @@ cargo run -p ferra-syncd
 
 ## 打包
 
-Windows 安装包通过 Inno Setup 打包 `target/release/ferrassh.exe`：
+打包结果按平台区分目录输出到 `dist/`，每个平台目录下包含安装包和对应的 `latest.json`（含版本号、下载地址与 SHA-256 校验值）：
+
+```text
+dist/
+├── windows/
+│   ├── FerraSSH-<version>-x64-Setup.exe
+│   └── latest.json
+├── linux/
+│   ├── FerraSSH-<version>-linux-<arch>.tar.gz
+│   └── latest.json
+└── mac/
+    ├── FerraSSH-<version>-macos-<arch>.dmg
+    └── latest.json
+```
 
 ```powershell
-cargo build --release -p ferrassh
-.\packaging\windows\build-setup.ps1 -Root . -Exe .\target\release\ferrassh.exe
+# Windows（Inno Setup）
+.\scripts\pack.ps1
 ```
+
+```bash
+# Linux / macOS（自动识别当前系统，或传入 linux / mac）
+bash ./scripts/pack.sh
+```
+
+更新通道默认地址：
+- Windows：`http://39.97.184.134:9000/updates/ferrassh/win/`
+- macOS：`http://39.97.184.134:9000/updates/ferrassh/mac/`
+- Linux：`http://39.97.184.134:9000/updates/ferrassh/linux/`
 
 本机保险库和用户数据不会打进安装包。
 

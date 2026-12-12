@@ -87,6 +87,56 @@ fi
 who 2>/dev/null | head -n 20 | while IFS= read -r line; do
   [ -n "$line" ] && echo WHO	"$line"
 done
+gpu_found=0
+if command -v nvidia-smi >/dev/null 2>&1; then
+  gpu_out=$(nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit --format=csv,noheader,nounits 2>/dev/null)
+  if [ -n "$gpu_out" ]; then
+    printf '%s\n' "$gpu_out" | while IFS=, read -r gi gn gu gmu gmt gt gp gl; do
+      gn=$(printf '%s' "$gn" | sed 's/^ *//;s/ *$//')
+      [ -n "$gn" ] || continue
+      printf 'GPU\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$(printf '%s' "$gi" | tr -d ' ')" \
+        "$gn" \
+        "$(printf '%s' "$gu" | tr -d ' ')" \
+        "$(printf '%s' "$gmu" | tr -d ' ')" \
+        "$(printf '%s' "$gmt" | tr -d ' ')" \
+        "$(printf '%s' "$gt" | tr -d ' ')" \
+        "$(printf '%s' "$gp" | tr -d ' ')" \
+        "$(printf '%s' "$gl" | tr -d ' ')"
+    done
+    gpu_found=1
+  fi
+fi
+if [ "$gpu_found" = "0" ]; then
+  gi=0
+  for c in /sys/class/drm/card[0-9]*/device; do
+    [ -r "$c/gpu_busy_percent" ] || continue
+    gu=$(cat "$c/gpu_busy_percent" 2>/dev/null)
+    gmu=0; gmt=0
+    [ -r "$c/mem_info_vram_used" ] && gmu=$(awk '{print int($1/1048576)}' "$c/mem_info_vram_used" 2>/dev/null)
+    [ -r "$c/mem_info_vram_total" ] && gmt=$(awk '{print int($1/1048576)}' "$c/mem_info_vram_total" 2>/dev/null)
+    gt=""
+    for hw in "$c"/hwmon/hwmon*/temp1_input; do
+      [ -r "$hw" ] && gt=$(awk '{printf "%.0f", $1/1000}' "$hw" 2>/dev/null) && break
+    done
+    gp=""; gl=""
+    for hw in "$c"/hwmon/hwmon*/power1_average; do
+      [ -r "$hw" ] && gp=$(awk '{printf "%.1f", $1/1000000}' "$hw" 2>/dev/null) && break
+    done
+    for hw in "$c"/hwmon/hwmon*/power1_cap; do
+      [ -r "$hw" ] && gl=$(awk '{printf "%.1f", $1/1000000}' "$hw" 2>/dev/null) && break
+    done
+    gn=""
+    [ -r "$c/product_name" ] && gn=$(cat "$c/product_name" 2>/dev/null)
+    if [ -z "$gn" ] && command -v lspci >/dev/null 2>&1; then
+      bdf=$(basename "$(readlink -f "$c" 2>/dev/null)")
+      [ -n "$bdf" ] && gn=$(lspci -s "$bdf" 2>/dev/null | sed 's/^[^:]*: //')
+    fi
+    [ -z "$gn" ] && gn="GPU $gi"
+    printf 'GPU\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$gi" "$gn" "$gu" "${gmu:-0}" "${gmt:-0}" "$gt" "$gp" "$gl"
+    gi=$((gi + 1))
+  done
+fi
 "#;
 
 const LOGIN_HISTORY_SH: &str = r#"
@@ -155,6 +205,24 @@ pub struct FirewallMetric {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct GpuMetric {
+    pub index: u32,
+    pub name: String,
+    #[serde(default)]
+    pub util_percent: Option<f32>,
+    #[serde(default)]
+    pub mem_used_mb: u64,
+    #[serde(default)]
+    pub mem_total_mb: u64,
+    #[serde(default)]
+    pub temp_c: Option<f32>,
+    #[serde(default)]
+    pub power_w: Option<f32>,
+    #[serde(default)]
+    pub power_limit_w: Option<f32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct HostMetrics {
     pub hostname: String,
@@ -186,6 +254,8 @@ pub struct HostMetrics {
     pub firewall: Vec<FirewallMetric>,
     #[serde(default)]
     pub sessions: Vec<String>,
+    #[serde(default)]
+    pub gpus: Vec<GpuMetric>,
 }
 
 pub fn collect_script() -> &'static str {
@@ -268,6 +338,11 @@ pub fn parse_metrics(text: &str) -> Result<HostMetrics> {
                 ipv4: rest.get(4).copied().unwrap_or("").trim().into(),
             }),
             "FW" if rest.len() >= 2 => m.firewall.push(parse_fw(&rest)),
+            "GPU" if rest.len() >= 2 => {
+                if let Some(g) = parse_gpu(&rest) {
+                    m.gpus.push(g);
+                }
+            }
             "WHO" => {
                 let line = rest.join(" ").trim().to_string();
                 if !line.is_empty() {
@@ -339,6 +414,38 @@ fn parse_fw(rest: &[&str]) -> FirewallMetric {
     FirewallMetric { name, present, active, detail: rest[1..].join(" ") }
 }
 
+fn parse_opt_f32(s: Option<&&str>) -> Option<f32> {
+    let raw = s?.trim();
+    if raw.is_empty() || raw.contains("N/A") || raw.contains("Not Supported") {
+        return None;
+    }
+    raw.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_gpu(rest: &[&str]) -> Option<GpuMetric> {
+    let name = rest.get(1)?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let index = rest[0].trim().parse::<u32>().unwrap_or(0);
+    let util_percent = parse_opt_f32(rest.get(2)).map(|v| v.clamp(0.0, 100.0));
+    let mem_used_mb = parse_opt_f32(rest.get(3)).map(|v| v.max(0.0).round() as u64).unwrap_or(0);
+    let mem_total_mb = parse_opt_f32(rest.get(4)).map(|v| v.max(0.0).round() as u64).unwrap_or(0);
+    let temp_c = parse_opt_f32(rest.get(5));
+    let power_w = parse_opt_f32(rest.get(6));
+    let power_limit_w = parse_opt_f32(rest.get(7));
+    Some(GpuMetric {
+        index,
+        name: name.to_string(),
+        util_percent,
+        mem_used_mb,
+        mem_total_mb,
+        temp_c,
+        power_w,
+        power_limit_w,
+    })
+}
+
 fn parse_u64(rest: &[&str]) -> u64 {
     rest.first().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
 }
@@ -394,7 +501,33 @@ WHO	root pts/0 10.0.0.8
         assert!(m.firewall[0].present);
         assert!(!m.firewall[0].active);
         assert_eq!(m.sessions.len(), 1);
+        assert!(m.gpus.is_empty());
         let logs = parse_tagged_lines("LAST	root pts/0 10.0.0.8\nAUTH	sshd accepted\n", "LAST");
         assert_eq!(logs, vec!["root pts/0 10.0.0.8"]);
+    }
+
+    #[test]
+    fn parses_gpu_metrics() {
+        let sample = "\
+HOST	gpu-node-01
+MEM_TOTAL	65536000
+MEM_AVAIL	32000000
+GPU\t0\tNVIDIA GeForce RTX 4090\t76\t12288\t24564\t64\t310.5\t450.0
+GPU\t1\tNVIDIA L40S\t12\t2048\t46068\t41\t[N/A]\t350.0
+";
+        let m = parse_metrics(sample).unwrap();
+        assert_eq!(m.gpus.len(), 2);
+        assert_eq!(m.gpus[0].index, 0);
+        assert_eq!(m.gpus[0].name, "NVIDIA GeForce RTX 4090");
+        assert_eq!(m.gpus[0].util_percent, Some(76.0));
+        assert_eq!(m.gpus[0].mem_used_mb, 12288);
+        assert_eq!(m.gpus[0].mem_total_mb, 24564);
+        assert_eq!(m.gpus[0].temp_c, Some(64.0));
+        assert_eq!(m.gpus[0].power_w, Some(310.5));
+        assert_eq!(m.gpus[0].power_limit_w, Some(450.0));
+        assert_eq!(m.gpus[1].index, 1);
+        assert_eq!(m.gpus[1].name, "NVIDIA L40S");
+        assert_eq!(m.gpus[1].power_w, None);
+        assert_eq!(m.gpus[1].power_limit_w, Some(350.0));
     }
 }

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/ferra-core", "crates/ferra-syncd", "crates/ferrassh"]
-default-members = ["crates/ferra-core", "crates/ferrassh"]
+default-members = ["crates/ferrassh"]
 
 [workspace.package]
 version = "0.2.11"

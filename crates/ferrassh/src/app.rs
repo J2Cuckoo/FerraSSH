@@ -18,10 +18,10 @@ use crate::update::UpdateProgress;
 /// Version the About page and the update check report.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// What a finished connection was asked for, to label its tab.
+/// What a finished connection was asked for, to label or replace its tab.
 pub(crate) enum ConnectCtx {
-    Saved(SavedSession),
-    Quick { name: String, notes: String, host: String },
+    Saved { session: SavedSession, reconnect_tab: Option<String> },
+    Quick { name: String, notes: String, host: String, username: String, port: u16 },
 }
 
 /// State that only exists between frames (scroll offsets, focus wishes, IME pre-edits).
@@ -331,18 +331,36 @@ impl App {
     // ------------------------------------------------------------ sessions
 
     pub fn open_saved(&mut self, s: &SavedSession, accept_unknown: bool) {
+        self.open_saved_into(s, accept_unknown, None);
+    }
+
+    pub fn reconnect_tab(&mut self, tab_id: &str, s: &SavedSession, accept_unknown: bool) {
+        self.open_saved_into(s, accept_unknown, Some(tab_id.to_owned()));
+    }
+
+    fn open_saved_into(&mut self, s: &SavedSession, accept_unknown: bool, reconnect_tab: Option<String>) {
+        self.m.inspected_id = Some(s.id.clone());
         if self.m.connecting_ids.contains(&s.id) {
             return;
         }
         self.m.connecting_ids.insert(s.id.clone());
         self.m.err.clear();
-        self.page_load_gen += 1;
-        let load_gen = self.page_load_gen;
-        self.m.page_load = true;
         self.connect_gen += 1;
         let gen = self.connect_gen;
-        self.connects.insert(gen, ConnectCtx::Saved(s.clone()));
-        self.connect_load_gen.insert(gen, load_gen);
+        if let Some(ref tid) = reconnect_tab {
+            self.m.active = Some(tid.clone());
+            self.m.side = Side::Term;
+            self.m.cluster_overview = false;
+            if let Some(t) = self.m.tab_mut(tid) {
+                t.closed = Some("正在重新连接…".into());
+            }
+        } else {
+            self.page_load_gen += 1;
+            let load_gen = self.page_load_gen;
+            self.m.page_load = true;
+            self.connect_load_gen.insert(gen, load_gen);
+        }
+        self.connects.insert(gen, ConnectCtx::Saved { session: s.clone(), reconnect_tab });
         let be = self.be.clone();
         let id = s.id.clone();
         self.spawn(async move {
@@ -355,33 +373,72 @@ impl App {
     pub fn retry_host_prompt(&mut self) {
         let Some(p) = self.m.host_prompt.take() else { return };
         if let Some(s) = self.m.session(&p.saved_id).cloned() {
-            self.open_saved(&s, true);
+            self.open_saved_into(&s, true, p.reconnect_tab);
         }
     }
 
     fn on_connected(&mut self, gen: u64, ctx: ConnectCtx, r: Result<crate::backend::Connected, ConnectErr>) {
-        if self.connect_load_gen.remove(&gen).map_or(true, |lg| lg == self.page_load_gen) {
-            self.m.page_load = false;
+        if let Some(lg) = self.connect_load_gen.remove(&gen) {
+            if lg == self.page_load_gen {
+                self.m.page_load = false;
+            }
         }
         match ctx {
-            ConnectCtx::Saved(s) => {
+            ConnectCtx::Saved { session: s, reconnect_tab } => {
                 self.m.connecting_ids.remove(&s.id);
                 match r {
                     Ok(c) => {
                         self.m.host_prompt = None;
+                        if let Some(old_id) = reconnect_tab {
+                            if let Some(t) = self.m.tab_mut(&old_id) {
+                                t.id = c.session_id.clone();
+                                t.closed = None;
+                                t.frame = self.be.sessions.get(&c.session_id).ok().map(|s| s.frame());
+                                t.term = Default::default();
+                                t.sftp = Default::default();
+                                t.ai = Default::default();
+                                if self.m.active.as_deref() == Some(old_id.as_str()) {
+                                    self.m.active = Some(c.session_id);
+                                }
+                                self.m.inspected_id = None;
+                                self.m.side = Side::Term;
+                                self.m.side_nonce += 1;
+                                self.m.cluster_overview = false;
+                                return;
+                            }
+                        }
                         let n = self.m.tabs.iter().filter(|t| t.saved_id.as_deref() == Some(s.id.as_str())).count() + 1;
                         let label = model::tab_label(&s.name, &s.notes, &s.host, n);
-                        self.push_tab(c.session_id, Some(s.id), label);
+                        let info = Some(model::TabInfo::from_saved(&s));
+                        self.push_tab(c.session_id, Some(s.id), label, info);
                     }
                     Err(ConnectErr::Host(h)) => {
-                        self.m.host_prompt = Some(HostPrompt { mismatch: h.mismatch, host: if h.host.is_empty() { s.host.clone() } else { h.host }, port: if h.port == 0 { s.port } else { h.port }, fingerprint: h.fingerprint, expected: h.expected, saved_id: s.id.clone() });
+                        self.m.host_prompt = Some(HostPrompt {
+                            mismatch: h.mismatch,
+                            host: if h.host.is_empty() { s.host.clone() } else { h.host },
+                            port: if h.port == 0 { s.port } else { h.port },
+                            fingerprint: h.fingerprint,
+                            expected: h.expected,
+                            saved_id: s.id.clone(),
+                            reconnect_tab,
+                        });
                     }
-                    Err(ConnectErr::Other(e)) => self.m.err = e,
+                    Err(ConnectErr::Other(e)) => {
+                        if let Some(old_id) = reconnect_tab {
+                            if let Some(t) = self.m.tab_mut(&old_id) {
+                                t.closed = Some(format!("重连失败：{e}"));
+                                return;
+                            }
+                        }
+                        self.m.err = e;
+                    }
                 }
             }
-            ConnectCtx::Quick { name, notes, host } => match r {
+            ConnectCtx::Quick { name, notes, host, username, port } => match r {
                 Ok(c) => {
-                    self.push_tab(c.session_id, None, model::tab_label(&name, &notes, &host, 1));
+                    let label = model::tab_label(&name, &notes, &host, 1);
+                    let info = Some(model::TabInfo { name, host, username, port, notes });
+                    self.push_tab(c.session_id, None, label, info);
                     self.m.show_new = false;
                     self.m.draft = model::SessionDraft::empty();
                 }
@@ -391,9 +448,10 @@ impl App {
         }
     }
 
-    fn push_tab(&mut self, id: String, saved_id: Option<String>, label: String) {
-        self.m.tabs.push(Tab { id: id.clone(), label, saved_id, frame: None, closed: None, term: Default::default(), sftp: Default::default(), ai: Default::default() });
+    fn push_tab(&mut self, id: String, saved_id: Option<String>, label: String, info: Option<model::TabInfo>) {
+        self.m.tabs.push(Tab { id: id.clone(), label, saved_id, info, frame: None, closed: None, term: Default::default(), sftp: Default::default(), ai: Default::default() });
         self.m.active = Some(id);
+        self.m.inspected_id = None;
         self.m.side = Side::Term;
         self.m.cluster_overview = false;
     }
@@ -426,9 +484,40 @@ impl App {
     pub fn toggle_session_conn(&mut self, id: &str) {
         let live: Vec<String> = self.m.tabs.iter().filter(|t| t.saved_id.as_deref() == Some(id) && t.closed.is_none()).map(|t| t.id.clone()).collect();
         if !live.is_empty() {
-            self.close_tabs(&live);
-        } else if let Some(s) = self.m.session(id).cloned() {
+            self.disconnect_tabs(&live, "会话已断开连接");
+            return;
+        }
+        let Some(s) = self.m.session(id).cloned() else { return };
+        // Prefer the currently active tab if it belongs to this session and is disconnected;
+        // otherwise pick the most recent disconnected tab for this session to reconnect in place.
+        let active_disconnected = self
+            .m
+            .current_id()
+            .and_then(|cid| self.m.tab(cid))
+            .filter(|t| t.saved_id.as_deref() == Some(id) && t.closed.is_some())
+            .map(|t| t.id.clone());
+        let target = active_disconnected.or_else(|| {
+            self.m
+                .tabs
+                .iter()
+                .rev()
+                .find(|t| t.saved_id.as_deref() == Some(id) && t.closed.is_some())
+                .map(|t| t.id.clone())
+        });
+        if let Some(tab_id) = target {
+            self.reconnect_tab(&tab_id, &s, false);
+        } else {
             self.open_saved(&s, false);
+        }
+    }
+
+    pub fn disconnect_tabs(&mut self, ids: &[String], reason: &str) {
+        for id in ids {
+            let _ = crate::ai::ai_cancel(&self.be, id.clone());
+            let _ = self.be.disconnect(id);
+            if let Some(t) = self.m.tab_mut(id) {
+                t.closed = Some(reason.to_owned());
+            }
         }
     }
 
@@ -573,6 +662,8 @@ impl App {
             self.m.drag_id = None;
             self.m.drop_id = None;
             self.drag = None;
+            self.m.skip_session_click = true;
+            self.m.skip_folder_click = true;
             self.commit_move(&item, target.as_deref());
         }
     }
@@ -669,8 +760,15 @@ impl App {
                 Msg::Clipboard { text } => self.copy_to_clipboard(text),
                 Msg::Closed { id, message } => {
                     if let Some(t) = self.m.tab_mut(&id) {
-                        t.closed = Some(message);
+                        t.closed = Some(if message == "disconnected" {
+                            "会话已断开连接".into()
+                        } else if let Some(code) = message.strip_prefix("exit ") {
+                            format!("会话已断开（退出码 {code}）")
+                        } else {
+                            format!("会话已断开：{message}")
+                        });
                     }
+                    let _ = self.be.disconnect(&id);
                 }
                 Msg::SftpProgress(p) => {
                     self.m.jobs.retain(|j| !(j.job_id == p.job_id && j.path == p.path));

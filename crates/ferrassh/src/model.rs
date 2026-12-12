@@ -66,11 +66,34 @@ impl Profile {
     }
 }
 
+/// Connection details displayed in the bottom-left info panel.
+#[derive(Clone, Debug)]
+pub struct TabInfo {
+    pub name: String,
+    pub host: String,
+    pub username: String,
+    pub port: u16,
+    pub notes: String,
+}
+
+impl TabInfo {
+    pub fn from_saved(s: &SavedSession) -> Self {
+        Self {
+            name: s.name.clone(),
+            host: s.host.clone(),
+            username: s.username.clone(),
+            port: s.port,
+            notes: s.notes.clone(),
+        }
+    }
+}
+
 /// A tab: one live session with its terminal frame and the panes' own state.
 pub struct Tab {
     pub id: String,
     pub label: String,
     pub saved_id: Option<String>,
+    pub info: Option<TabInfo>,
     pub frame: Option<TermFrame>,
     pub closed: Option<String>,
     pub term: TermView,
@@ -182,6 +205,7 @@ pub struct HostPrompt {
     pub fingerprint: String,
     pub expected: Option<String>,
     pub saved_id: String,
+    pub reconnect_tab: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -384,10 +408,25 @@ impl Model {
         self.projects.iter().find(|p| p.id == id)
     }
 
-    /// The inspected session shown in the sidebar's info panel.
+    /// The inspected session shown in the sidebar's info panel (set by explicit sidebar click).
     pub fn inspected(&self) -> Option<&SavedSession> {
         let id = self.inspected_id.as_deref()?;
         if self.workspace == Workspace::Ops { self.ops_sessions().into_iter().find(|s| s.id == id) } else { self.session(id) }
+    }
+
+    /// Connection details for the bottom-left info panel: follows explicit sidebar clicks, and
+    /// otherwise always shows the currently active terminal connection's info.
+    pub fn displayed_session_info(&self) -> Option<TabInfo> {
+        if let Some(s) = self.inspected() {
+            return Some(TabInfo::from_saved(s));
+        }
+        let tab = self.current_id().and_then(|c| self.tab(c))?;
+        if let Some(sid) = tab.saved_id.as_deref() {
+            if let Some(s) = self.session(sid) {
+                return Some(TabInfo::from_saved(s));
+            }
+        }
+        tab.info.clone()
     }
 
     pub fn current_project(&self) -> Option<&ClusterProject> {
@@ -408,6 +447,7 @@ impl Model {
         self.tabs = remaining;
         if was_current {
             self.active = self.tabs.get(idx.saturating_sub(1)).or_else(|| self.tabs.first()).map(|t| t.id.clone());
+            self.inspected_id = None;
         }
         ids.to_vec()
     }

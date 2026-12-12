@@ -297,6 +297,12 @@ fn layout_pane(st: &mut MonState, mut ui: Option<&mut Ui>, pen: &Pen, x0: f32, y
         gap(&mut y, &mut first);
         y += draw_metric_cards(pen, x, y, cw, &data);
 
+        // 2.5 GPU（仅当服务器存在 GPU 时显示）
+        if !data.gpus.is_empty() {
+            gap(&mut y, &mut first);
+            y += draw_gpus_section(pen, x, y, cw, &data);
+        }
+
         // 3. 磁盘
         gap(&mut y, &mut first);
         y += draw_disks_section(pen, x, y, cw, &data);
@@ -546,6 +552,101 @@ fn draw_metric_cards(pen: &Pen, x: f32, y: f32, w: f32, data: &HostMetrics) -> f
         cx += cw + 12.0;
     }
     card_h
+}
+
+fn fmt_bytes_mb(mb: u64) -> String {
+    if mb >= 1024 {
+        format!("{} GiB", js_fixed(mb as f64 / 1024.0, 1))
+    } else {
+        format!("{mb} MiB")
+    }
+}
+
+fn draw_gpus_section(pen: &Pen, x: f32, y: f32, w: f32, data: &HostMetrics) -> f32 {
+    let ix = x + 15.0;
+    let iw = (w - 30.0).max(0.0);
+    let f13 = theme::sans(13.0);
+    let f13b = theme::semi(13.0);
+    let line13 = theme::line_h(13.0);
+    let gap_x = 16.0;
+    let half_w = q64_floor(((iw - gap_x) / 2.0).max(0.0));
+    let right_w = (iw - gap_x - half_w).max(0.0);
+
+    // Per-GPU block: title line + 8px + metric label/value line + 6px + 8px meter bar.
+    let item_h = line13 + 8.0 + line13 + 6.0 + 8.0;
+    let sep_h = 21.0; // 10 + 1 + 10
+    let body_h = item_h * data.gpus.len() as f32 + sep_h * data.gpus.len().saturating_sub(1) as f32;
+    let sec_h = 13.0 + 25.0 + body_h + 13.0;
+
+    draw_section_box(pen, x, y, w, sec_h);
+    let mut cy = y + 13.0;
+    let title = if data.gpus.len() > 1 {
+        format!("GPU ({})", data.gpus.len())
+    } else {
+        "GPU".to_owned()
+    };
+    cy += draw_h3(pen, ix, cy, &title);
+
+    if !measuring() {
+        for (idx, g) in data.gpus.iter().enumerate() {
+            if idx > 0 {
+                pen.hline(ix, ix + iw, cy + 10.0, pen.th.line);
+                cy += sep_h;
+            }
+            // Top row: GPU index + model on left; temp / power meta on right.
+            let mut meta_parts: Vec<String> = Vec::new();
+            if let Some(t) = g.temp_c {
+                meta_parts.push(format!("温度 {}°C", js_fixed(t as f64, 0)));
+            }
+            match (g.power_w, g.power_limit_w) {
+                (Some(p), Some(l)) if l > 0.0 => {
+                    meta_parts.push(format!("功耗 {} / {} W", js_fixed(p as f64, 1), js_fixed(l as f64, 0)));
+                }
+                (Some(p), _) => {
+                    meta_parts.push(format!("功耗 {} W", js_fixed(p as f64, 1)));
+                }
+                _ => {}
+            }
+            let meta = meta_parts.join(" · ");
+            let meta_w = if meta.is_empty() { 0.0 } else { text::text_width(&meta, f13) };
+            let name_label = format!("#{} {}", g.index, g.name);
+            let name_max_w = if meta.is_empty() { iw } else { (iw - meta_w - 12.0).max(0.0) };
+            pen.text_ellipsis(&name_label, f13b, pen.th.fg, pos2(ix, cy), name_max_w);
+            if !meta.is_empty() {
+                pen.text(&meta, f13, pen.th.muted, pos2(ix + iw - meta_w, cy));
+            }
+            cy += line13 + 8.0;
+
+            // Left column: GPU compute utilization.
+            let util = g.util_percent.map(|v| v as f64);
+            let util_val = util.map(|v| format!("{}%", js_fixed(v, 1))).unwrap_or_else(|| "—".into());
+            let util_vw = text::text_width(&util_val, f13);
+            pen.text("GPU 占用", f13, pen.th.muted, pos2(ix, cy));
+            pen.text(&util_val, f13, pen.th.fg, pos2(ix + half_w - util_vw, cy));
+            draw_meter(pen, rect(ix, cy + line13 + 6.0, half_w, 8.0), util.unwrap_or(0.0), 90.0);
+
+            // Right column: VRAM usage.
+            let rx = ix + half_w + gap_x;
+            let mem_pct = if g.mem_total_mb > 0 {
+                (g.mem_used_mb as f64 / g.mem_total_mb as f64) * 100.0
+            } else {
+                0.0
+            };
+            let mem_val = if g.mem_total_mb > 0 {
+                format!("{} / {} ({}%)", fmt_bytes_mb(g.mem_used_mb), fmt_bytes_mb(g.mem_total_mb), js_fixed(mem_pct, 1))
+            } else {
+                "—".into()
+            };
+            let mem_vw = text::text_width(&mem_val, f13);
+            pen.text("显存占用", f13, pen.th.muted, pos2(rx, cy));
+            let mem_val_x = (rx + right_w - mem_vw).max(rx + 60.0);
+            pen.text_ellipsis(&mem_val, f13, pen.th.fg, pos2(mem_val_x, cy), (rx + right_w - mem_val_x).max(0.0));
+            draw_meter(pen, rect(rx, cy + line13 + 6.0, right_w, 8.0), mem_pct, 90.0);
+
+            cy += line13 + 6.0 + 8.0;
+        }
+    }
+    sec_h
 }
 
 fn draw_disks_section(pen: &Pen, x: f32, y: f32, w: f32, data: &HostMetrics) -> f32 {

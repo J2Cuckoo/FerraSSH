@@ -320,7 +320,7 @@ impl AppState {
         if !info.newer {
             return Err("当前已是最新版本".into());
         }
-        let path = update::download_installer(&self.emitter(), &info.url).await?;
+        let path = update::download_installer(&self.emitter(), &info.url, &info.sha256).await?;
         update::launch_silent_install(&path)?;
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         let _ = self.tx.send(Msg::Done(Done::Exit));

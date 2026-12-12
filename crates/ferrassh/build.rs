@@ -50,14 +50,51 @@ fn main() {
         res.set("FileVersion", &file_version);
         res.set("ProductVersion", &file_version);
         let ico = std::path::Path::new("icons/icon.ico");
+        println!("cargo:rerun-if-changed={}", ico.display());
         if ico.exists() {
             res.set_icon("icons/icon.ico");
         }
         res.compile().expect("embed windows resources");
     }
 
+    // Embed all root `skills/*/SKILL.md` so the standalone binary ships with every built-in ops skill.
+    emit_builtin_skills(&out);
+
     // The About page shows the UTC build date (`__BUILD_DATE__` of the web build).
     println!("cargo:rustc-env=FERRA_BUILD_DATE={}", utc_date());
+}
+
+fn emit_builtin_skills(out_dir: &std::path::Path) {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let skills_root = manifest_dir.join("..").join("..").join("skills");
+    println!("cargo:rerun-if-changed={}", skills_root.display());
+
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(&skills_root) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let md = p.join("SKILL.md");
+                if md.is_file() {
+                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                        println!("cargo:rerun-if-changed={}", md.display());
+                        entries.push((name.to_string(), md));
+                    }
+                }
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut code = String::from("pub const BUILTIN_SKILLS: &[(&str, &str)] = &[\n");
+    for (name, md) in entries {
+        let abs = fs::canonicalize(&md).unwrap_or(md);
+        let abs_s = abs.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        let name_s = name.replace('\\', "\\\\").replace('"', "\\\"");
+        code.push_str(&format!("    (\"{name_s}\", include_str!(\"{abs_s}\")),\n"));
+    }
+    code.push_str("];\n");
+    fs::write(out_dir.join("builtin_skills.rs"), code).expect("write builtin_skills.rs");
 }
 
 /// Today's date in UTC as `YYYY-MM-DD` (`new Date().toISOString().slice(0, 10)`).

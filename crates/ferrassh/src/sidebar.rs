@@ -277,13 +277,24 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, area: Rect) {
         }
         let dim = dim_row[i];
         let drag_primary = resp.drag_started_by(egui::PointerButton::Primary);
-        let on_button = drag_primary && row_buttons(pen, r, row).iter().any(|b| ui.input(|i| i.pointer.press_origin()).map_or(false, |p| b.contains(p)));
+        let btns = row_buttons(pen, r, row);
+        let on_button = ui.input(|i| i.pointer.press_origin()).map_or(false, |p| btns.iter().any(|b| b.contains(p)));
         if drag_primary && !on_button {
             evs.push(Ev::Drag(drag_of(row), row.name.clone()));
         }
+        // `Sense::click_and_drag()` can suppress `clicked()` when the pointer jitters 1–5px
+        // (below the 6px tree drag threshold). Treat such a non-drag release inside the row as a click.
+        let released_no_drag = resp.drag_stopped_by(egui::PointerButton::Primary)
+            && !on_button
+            && ui.input(|i| {
+                i.pointer
+                    .latest_pos()
+                    .zip(i.pointer.press_origin())
+                    .map_or(false, |(p, o)| r.contains(p) && p.distance(o) < 6.0)
+            });
         if resp.double_clicked() && is_sess {
             evs.push(Ev::DClick(i));
-        } else if resp.clicked() {
+        } else if (resp.clicked() && !on_button) || released_no_drag {
             evs.push(Ev::Click(i));
         }
         // Only sessions and nodes have a context menu (a right-click on a folder does nothing).
@@ -428,6 +439,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, area: Rect) {
     draw_info(app, ui, pen, rect(X0 - 2.0, info_top, CW + 4.0, info_h));
 
     // Apply what the rows asked for.
+    let had_evs = !evs.is_empty();
     for ev in evs {
         match ev {
             Ev::Click(i) => {
@@ -460,25 +472,36 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, area: Rect) {
                 }
             }
             Ev::DClick(i) => {
+                app.m.skip_session_click = false;
+                app.m.inspected_id = Some(rows[i].id.clone());
                 if let Some(s) = app.m.session(&rows[i].id).cloned() {
                     app.open_saved(&s, false);
                 }
             }
             Ev::Ctx(i, p) => {
                 app.m.blank_ctx = None;
+                app.m.inspected_id = Some(rows[i].id.clone());
                 app.m.ctx = Some((p.x, p.y, rows[i].id.clone()));
             }
             Ev::BlankCtx(p) => {
                 app.m.ctx = None;
                 app.m.blank_ctx = Some((p.x, p.y));
             },
-            Ev::Conn(id) => app.toggle_session_conn(&id),
+            Ev::Conn(id) => {
+                app.m.inspected_id = Some(id.clone());
+                app.toggle_session_conn(&id);
+            }
             Ev::DeleteSession(id) => app.ask_confirm(crate::model::Confirm::DeleteSession(id)),
             Ev::DeleteFolder(id) => app.ask_confirm(crate::model::Confirm::DeleteFolder(id)),
             Ev::DeleteProject(id) => app.ask_confirm(crate::model::Confirm::DeleteProject(id)),
             Ev::AddChild(id) => app.add_folder(Some(&id)),
             Ev::Drag(item, label) => app.begin_drag(item, label),
         }
+    }
+    app.m.skip_folder_click = false;
+    app.m.skip_session_click = false;
+    if had_evs {
+        ui.ctx().request_repaint();
     }
 }
 
@@ -618,9 +641,9 @@ fn draw_conn(pen: &Pen, r: Rect, live: bool, hovered: bool, row_op: f32) {
 
 // ---------------------------------------------------------------- details
 
-/// Height of `.sess-info` for the inspected session (at least 118px).
+/// Height of `.sess-info` for the active or inspected session (at least 118px).
 fn info_height(m: &Model) -> f32 {
-    if m.inspected().is_none() {
+    if m.displayed_session_info().is_none() {
         return 118.0;
     }
     let line = 12.0 * 1.35;
@@ -629,11 +652,11 @@ fn info_height(m: &Model) -> f32 {
     1.0 + 6.0 + text_row * 3.0 + copy_row * 2.0 + 4.0
 }
 
-/// `.sess-info`: name, IP, user, port and notes of the inspected session.
+/// `.sess-info`: name, IP, user, port and notes of the active terminal or clicked session.
 fn draw_info(app: &mut App, ui: &mut Ui, pen: &Pen, r: Rect) {
     let th = &pen.th;
     pen.edge(r, crate::kit::Side4::Top, th.line);
-    let Some(s) = app.m.inspected().cloned() else { return };
+    let Some(s) = app.m.displayed_session_info() else { return };
     let f12 = theme::sans(12.0);
     let line = 12.0 * 1.35;
     let notes = s.notes.trim();
