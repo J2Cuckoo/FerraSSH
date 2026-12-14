@@ -119,27 +119,64 @@ fn shared(ctx: &Context) -> Arc<Mutex<Shared>> {
     ctx.data_mut(|d| Arc::clone(d.get_temp_mut_or_insert_with(Id::new("ferrassh.term.shared"), || Arc::new(Mutex::new(Shared::default())))))
 }
 
-/// The keyboard moves to the terminal: whatever text input had egui's focus loses it, like the
-/// focused input of the web UI lost the DOM focus.
-fn surrender(ctx: &Context) {
-    let id = ctx.memory_mut(|m| m.focused());
-    if let Some(id) = id {
-        ctx.memory_mut(|m| m.surrender_focus(id));
+fn term_focus_id() -> Id {
+    Id::new("ferrassh.term.kb")
+}
+
+/// Gives egui keyboard focus to the terminal itself and locks Tab / arrows / Escape so egui's
+/// built-in Tab focus navigation never steals focus away from the terminal after Tab completion.
+///
+/// Note: in egui 0.31, `request_focus` resets `FocusWidget.filter` and `set_focus_lock_filter`
+/// only takes effect once `had_focus_last_frame(tid)` is true. So we only call `request_focus`
+/// when not already focused, request one immediate repaint to arm the filter, and then keep the
+/// filter locked without resetting it.
+fn claim_egui_focus(ctx: &Context) {
+    let tid = term_focus_id();
+    let needs_arm = ctx.memory_mut(|m| {
+        if !m.has_focus(tid) {
+            m.request_focus(tid);
+            true
+        } else if !m.had_focus_last_frame(tid) {
+            true
+        } else {
+            m.set_focus_lock_filter(
+                tid,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+            false
+        }
+    });
+    if needs_arm {
+        ctx.request_repaint();
     }
+}
+
+fn surrender_term_focus(ctx: &Context) {
+    let tid = term_focus_id();
+    ctx.memory_mut(|m| {
+        if m.has_focus(tid) {
+            m.surrender_focus(tid);
+        }
+    });
 }
 
 /// `FocusOwner.takeTerm()`: the terminal owns the cursor and its input is focused.
 fn take_term(ctx: &Context, f: &mut Focus) {
     f.owner = true;
     f.kb = true;
-    surrender(ctx);
+    claim_egui_focus(ctx);
 }
 
 /// `FocusOwner.focusTerm()`: focuses the input, but only while the terminal owns the cursor.
 fn focus_term(ctx: &Context, f: &mut Focus) {
     if f.owner {
         f.kb = true;
-        surrender(ctx);
+        claim_egui_focus(ctx);
     }
 }
 
@@ -164,11 +201,13 @@ fn install_hook(ctx: &Context) {
             return;
         }
         let mut f = focus(ctx);
-        // A text input has the keyboard focus: it claimed the cursor when it was focused.
-        if ctx.memory(|m| m.focused()).is_some() {
+        // Another text input (not our terminal focus lock) has egui's keyboard focus.
+        let tid = term_focus_id();
+        if ctx.memory(|m| m.focused().is_some_and(|id| id != tid)) {
             f.kb = false;
             f.owner = false;
         }
+        let mut should_surrender = false;
         ctx.input(|i| {
             for ev in &i.events {
                 match ev {
@@ -177,6 +216,7 @@ fn install_hook(ctx: &Context) {
                             f.owner = true;
                         } else {
                             f.kb = false;
+                            should_surrender = true;
                             if overlay && pos.y >= 32.0 {
                                 f.owner = false;
                             }
@@ -187,6 +227,9 @@ fn install_hook(ctx: &Context) {
                 }
             }
         });
+        if should_surrender {
+            surrender_term_focus(ctx);
+        }
         set_focus(ctx, &f);
     }));
 }
@@ -345,6 +388,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, r: Rect, tab_id: &str) {
     let cell_h = (cell * 1.35).ceil();
     let side_nonce = app.m.side_nonce;
     let frozen = app.driver.is_some();
+    let has_overlay = overlay_open(app);
     carry_over(&ctx, &mut app.m.tabs, tab_id);
     pen.rect(r, theme::TERM_BG);
 
@@ -488,6 +532,11 @@ pub fn draw(app: &mut App, ui: &mut Ui, pen: &Pen, r: Rect, tab_id: &str) {
                 run.ctx.request_repaint_after(Duration::from_secs_f64(0.016));
             }
         }
+    }
+    if run.f.kb && run.f.owner && !has_overlay {
+        claim_egui_focus(&ctx);
+    } else {
+        surrender_term_focus(&ctx);
     }
     set_focus(&ctx, &run.f);
     upload(&ctx);
@@ -950,7 +999,7 @@ fn handle_input(run: &mut Run, ui: &Ui, tv: &mut TermView, frame: &mut Option<Te
         tv.auto = None;
     }
 
-    let resp = ui.interact(canvas, Id::new("term.canvas").with(id), Sense::click_and_drag());
+    let resp = ui.interact(canvas, term_focus_id(), Sense::click_and_drag());
     if resp.hovered() {
         ctx.set_cursor_icon(CursorIcon::Text);
     }
@@ -1377,4 +1426,79 @@ fn menu(run: &mut Run, x: f32, y: f32, copied: bool, th: theme::Theme) -> Option
         }
     });
     pick
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    #[test]
+    fn tab_completion_keeps_terminal_focus() {
+        let ctx = Context::default();
+        let run_pass = |events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.events = events;
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = ui.interact(rect(0.0, 0.0, 400.0, 300.0), term_focus_id(), Sense::click_and_drag());
+                    let _ = ui.interact(rect(420.0, 0.0, 100.0, 30.0), Id::new("other.widget"), Sense::click());
+                    claim_egui_focus(ctx);
+                });
+            });
+        };
+        // Pass 1 requests focus; Pass 2 arms the EventFilter lock.
+        run_pass(vec![]);
+        run_pass(vec![]);
+        // Pass 3 presses Tab (as in shell Tab completion).
+        run_pass(vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(term_focus_id()));
+        // Pass 4 verifies focus still belongs to the terminal on the next frame.
+        run_pass(vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(term_focus_id()));
+    }
+
+    #[test]
+    fn clicking_outside_terminal_does_not_deadlock_and_surrenders_focus() {
+        let ctx = Context::default();
+        install_hook(&ctx);
+        {
+            let sh = shared(&ctx);
+            let mut g = sh.lock();
+            g.mounted = true;
+            g.wrap = Some(rect(0.0, 0.0, 400.0, 300.0));
+            g.overlay = false;
+        }
+        let run_pass = |events: Vec<egui::Event>, claim: bool| {
+            let mut raw = egui::RawInput::default();
+            raw.events = events;
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = ui.interact(rect(0.0, 0.0, 400.0, 300.0), term_focus_id(), Sense::click_and_drag());
+                    if claim {
+                        claim_egui_focus(ctx);
+                    }
+                });
+            });
+        };
+        run_pass(vec![], true);
+        run_pass(vec![], true);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(term_focus_id()));
+        // Clicking outside `wrap` fires the `on_begin_pass` hook — must not deadlock and must surrender focus.
+        run_pass(
+            vec![egui::Event::PointerButton {
+                pos: pos2(600.0, 150.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            false,
+        );
+        assert_eq!(ctx.memory(|m| m.focused()), None);
+    }
 }

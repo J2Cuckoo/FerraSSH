@@ -45,9 +45,11 @@ fn laid(text: &str, f: F, w: f32, scrolls: bool) -> text::Laid {
 }
 
 /// `fitComposer`: the height the style gives the field (`scrollHeight`, at least `min-height`, at
-/// most `max-height`) and whether the text then scrolls.
-pub fn fit(text: &str, f: F, w: f32) -> (f32, bool) {
-    let rows = laid(text, f, w, false).rows.len();
+/// most `max-height`) and whether the text then scrolls; when `text` is empty also fits wrapped
+/// multi-line placeholder text.
+pub fn fit_with_placeholder(text: &str, placeholder: &str, f: F, w: f32) -> (f32, bool) {
+    let sample = if text.is_empty() && !placeholder.is_empty() { placeholder } else { text };
+    let rows = laid(sample, f, w, false).rows.len();
     let full = PAD.0 + PAD.2 + (LINE_H * rows as f32).ceil();
     if full > MAX_H {
         (MAX_H, true)
@@ -289,7 +291,7 @@ pub fn composer(app: &mut App, ui: &mut Ui, pen: &Pen, id: Id, r: Rect, buf: &mu
     let s = pen.s();
     let px = pen.px();
     let mut out = ComposerOut { changed: false, focused: false, enter: false };
-    let (h, scrolls) = fit(buf, f, r.width());
+    let (h, scrolls) = fit_with_placeholder(buf, placeholder, f, r.width());
     let r = rect(r.left(), r.bottom() - h, r.width(), h);
     if measuring() {
         return out;

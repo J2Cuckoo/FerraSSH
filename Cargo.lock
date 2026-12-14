@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "ferra-core"
-version = "1.2.12"
+version = "1.2.14"
 dependencies = [
  "aes-gcm",
  "alacritty_terminal",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "ferra-syncd"
-version = "1.2.12"
+version = "1.2.14"
 dependencies = [
  "axum",
  "hex",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "ferrassh"
-version = "1.2.12"
+version = "1.2.14"
 dependencies = [
  "ab_glyph",
  "arboard",

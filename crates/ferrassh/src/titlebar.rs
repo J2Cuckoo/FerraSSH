@@ -18,7 +18,12 @@ pub fn draw(app: &mut App, ui: &Ui, pen: &Pen, x: f32, y: f32, w: f32) {
     // The bar itself drags the window; a double click maximizes it. Its buttons are drawn
     // afterwards and win the hit test.
     let bg = ui.interact(rect(x, y, w, H), Id::new("titlebar.drag"), Sense::click_and_drag());
-    if bg.drag_started_by(egui::PointerButton::Primary) {
+    let on_resize_edge = ctx.input(|i| {
+        let s = i.screen_rect();
+        !i.viewport().maximized.unwrap_or(false)
+            && i.pointer.press_origin().is_some_and(|p| crate::app::window_resize_dir(s, p).is_some())
+    });
+    if !on_resize_edge && bg.drag_started_by(egui::PointerButton::Primary) {
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     }
     if bg.double_clicked() {

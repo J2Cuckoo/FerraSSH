@@ -947,6 +947,7 @@ impl App {
         let screen = ctx.input(|i| i.screen_rect());
         self.ui.now = ctx.input(|i| i.time);
         self.ui.tip_want = None;
+        let resize_dir = self.handle_window_resize(ui, screen);
         let th = self.theme();
         let pen = Pen::new(&ctx, ui.layer_id(), screen, th);
         pen.rect(screen, th.bg);
@@ -1004,7 +1005,70 @@ impl App {
         if self.drag_moved {
             // `body.tree-dragging * { cursor: grabbing !important; }`: applied last so hovered rows don't override.
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if let Some(dir) = resize_dir {
+            ctx.set_cursor_icon(resize_cursor(dir));
         }
+    }
+
+    /// Detects pointer hover/press on the 8 border/corner zones of the borderless window and
+    /// invokes OS-native `ViewportCommand::BeginResize` so the window can be freely resized.
+    fn handle_window_resize(&mut self, ui: &mut egui::Ui, screen: Rect) -> Option<egui::ResizeDirection> {
+        if self.drag_moved {
+            return None;
+        }
+        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        if maximized {
+            return None;
+        }
+        let pos = ui.input(|i| i.pointer.hover_pos())?;
+        let dir = window_resize_dir(screen, pos)?;
+        let pressed = ui.input(|i| i.pointer.primary_pressed());
+        if pressed {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            // Consume the edge press so the titlebar or underlying widgets don't also act on it.
+            ui.input_mut(|i| {
+                i.events.retain(|ev| !matches!(ev, egui::Event::PointerButton { pressed: true, button: egui::PointerButton::Primary, .. }));
+            });
+        }
+        Some(dir)
+    }
+}
+
+pub(crate) fn window_resize_dir(screen: Rect, pos: egui::Pos2) -> Option<egui::ResizeDirection> {
+    use egui::ResizeDirection::*;
+    const EDGE: f32 = 6.0;
+    const CORNER: f32 = 12.0;
+    let dl = pos.x - screen.left();
+    let dr = screen.right() - pos.x;
+    let dt = pos.y - screen.top();
+    let db = screen.bottom() - pos.y;
+    if dl < 0.0 || dr < 0.0 || dt < 0.0 || db < 0.0 {
+        return None;
+    }
+    let left = dl <= EDGE || (dl <= CORNER && (dt <= EDGE || db <= EDGE));
+    let right = dr <= EDGE || (dr <= CORNER && (dt <= EDGE || db <= EDGE));
+    let top = dt <= EDGE || (dt <= CORNER && (dl <= EDGE || dr <= EDGE));
+    let bottom = db <= EDGE || (db <= CORNER && (dl <= EDGE || dr <= EDGE));
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(NorthWest),
+        (_, true, true, _) => Some(NorthEast),
+        (true, _, _, true) => Some(SouthWest),
+        (_, true, _, true) => Some(SouthEast),
+        (true, _, _, _) => Some(West),
+        (_, true, _, _) => Some(East),
+        (_, _, true, _) => Some(North),
+        (_, _, _, true) => Some(South),
+        _ => None,
+    }
+}
+
+fn resize_cursor(dir: egui::ResizeDirection) -> egui::CursorIcon {
+    use egui::ResizeDirection::*;
+    match dir {
+        NorthWest | SouthEast => egui::CursorIcon::ResizeNwSe,
+        NorthEast | SouthWest => egui::CursorIcon::ResizeNeSw,
+        East | West => egui::CursorIcon::ResizeHorizontal,
+        North | South => egui::CursorIcon::ResizeVertical,
     }
 }
 

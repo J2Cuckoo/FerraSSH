@@ -482,9 +482,18 @@ fn draw_pane(app: &mut App, ui: &mut Ui, pen: &Pen, r: Rect, session_id: &str, p
         }
     }
 
+    let disabled = pane.waiting && !pane.wait_user;
+    let placeholder = if pane.wait_user {
+        "完成后发消息、点「继续」，或等终端回到提示符"
+    } else if pane.waiting {
+        "等待终端命令完成…"
+    } else {
+        "例如：配置 nginx 反向代理"
+    };
+
     // ---- the composer grows with its text (`.ai-input`: 8px 10px 12px).
     let ta_w = cw - 20.0;
-    let (ta_h, _) = crate::ai_composer::fit(&pane.input, f13, ta_w);
+    let (ta_h, _) = crate::ai_composer::fit_with_placeholder(&pane.input, placeholder, f13, ta_w);
     let hist = rect(cx0, head.bottom() + GAP, cw, (r.bottom() - (20.0 + ta_h) - GAP - (head.bottom() + GAP)).max(0.0));
     let ta = rect(cx0 + 10.0, r.bottom() - 12.0 - ta_h, ta_w, ta_h);
 
@@ -504,14 +513,18 @@ fn draw_pane(app: &mut App, ui: &mut Ui, pen: &Pen, r: Rect, session_id: &str, p
         items.push(Item { role: m.role, text: m.text.clone(), bubble: rect(bx, y, bw, bh), f, line_h, laid, rows });
         y += bh.max(28.0) + ROW_GAP;
     }
-    let status_top = if pane.status.is_empty() {
+    let status_line_h = 18.0;
+    let status_laid = if pane.status.is_empty() {
         None
     } else {
+        let glyphs = text::shape(&pane.status, f12);
+        let laid = crate::ai_composer::wrap(&glyphs, f12, inner_w.max(0.0));
+        let rows = block_rows(&laid).max(1);
         let t = y;
-        y += theme::line_h(12.0);
-        Some(t)
+        y += status_line_h * rows as f32;
+        Some((t, laid, rows))
     };
-    let content_h = if items.is_empty() && status_top.is_none() { 0.0 } else { y + 10.0 };
+    let content_h = if items.is_empty() && status_laid.is_none() { 0.0 } else { y + 10.0 };
     let max_scroll = (content_h - hist.height()).max(0.0);
     if pane.stick {
         pane.scroll.offset = max_scroll;
@@ -576,19 +589,11 @@ fn draw_pane(app: &mut App, ui: &mut Ui, pen: &Pen, r: Rect, session_id: &str, p
             }
         }
     }
-    if let Some(t) = status_top {
-        hp.text(&pane.status, f12, th.acc, pos2(x_left, hist.top() + t - off));
+    if let Some((t, laid, rows)) = status_laid {
+        text::paint_block(&hp.ctx, &hp.p, f12, &laid, 0..rows, th.acc, pos2(x_left, hist.top() + t - off), Some(status_line_h), Deco::default());
     }
 
     // ---- composer and send button.
-    let disabled = pane.waiting && !pane.wait_user;
-    let placeholder = if pane.wait_user {
-        "完成后发消息、点「继续」，或等终端回到提示符"
-    } else if pane.waiting {
-        "等待终端命令完成…"
-    } else {
-        "例如：配置 nginx 反向代理"
-    };
     let press = ui.input(|i| {
         i.events.iter().find_map(|ev| match ev {
             egui::Event::PointerButton { pressed: true, button: PointerButton::Primary, pos, .. } => Some(*pos),
